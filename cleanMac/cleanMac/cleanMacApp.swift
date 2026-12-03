@@ -28,7 +28,7 @@ private final class CleanMacAppDelegate: NSObject, NSApplicationDelegate {
         ScheduledScanService.shared.start()
         NetworkSpeedStatusItem.shared.start()
         ResourceAlertPresenter.shared.start()
-        AppActionCoordinator.shared.requestMainWindow()
+        AppActionCoordinator.shared.presentMainWindowOnStartup()
         finishedLaunching = true
         startupWindowObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main

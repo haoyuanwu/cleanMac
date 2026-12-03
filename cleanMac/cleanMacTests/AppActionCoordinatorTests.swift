@@ -30,6 +30,45 @@ final class AppActionCoordinatorTests: XCTestCase {
         }
     }
 
+    func testLateCreatedWindowIsPresentedAfterAnOpenRequest() async {
+        let (coordinator, window) = await MainActor.run {
+            _ = NSApplication.shared
+            let coordinator = AppActionCoordinator()
+            coordinator.requestMainWindow()
+            coordinator.registerWindowOpener { }
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            coordinator.registerMainWindow(window)
+            return (coordinator, window)
+        }
+        try? await Task.sleep(for: .milliseconds(100))
+        await MainActor.run {
+            XCTAssertTrue(window.isVisible)
+            window.close()
+            withExtendedLifetime(coordinator) { }
+        }
+    }
+
+    func testClosingWindowCancelsStartupPresentationRetries() async {
+        let (coordinator, window) = await MainActor.run {
+            _ = NSApplication.shared
+            let coordinator = AppActionCoordinator()
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            coordinator.registerMainWindow(window)
+            coordinator.presentMainWindowOnStartup()
+            window.close()
+            return (coordinator, window)
+        }
+        try? await Task.sleep(for: .milliseconds(600))
+        await MainActor.run {
+            XCTAssertFalse(window.isVisible)
+            XCTAssertEqual(coordinator.mainWindowRequest, 0)
+        }
+    }
+
     func testDetailRequestsAreRetainedUntilConsumedAndDeliveredOnlyOnce() async {
         await MainActor.run {
             let coordinator = AppActionCoordinator.shared

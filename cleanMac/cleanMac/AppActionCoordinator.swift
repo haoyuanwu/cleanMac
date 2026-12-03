@@ -24,6 +24,25 @@ final class AppActionCoordinator: ObservableObject {
     private weak var mainWindow: NSWindow?
     private var mainWindowCloseObserver: NSObjectProtocol?
     private var windowOpener: (() -> Void)?
+    private var awaitingWindowPresentation = false
+    private var startupPresentationTask: Task<Void, Never>?
+
+    deinit { startupPresentationTask?.cancel() }
+
+    /// 登录启动可能在 SwiftUI 场景及系统恢复窗口之前完成；等待真实窗口可见。
+    func presentMainWindowOnStartup() {
+        startupPresentationTask?.cancel()
+        startupPresentationTask = Task { @MainActor [weak self] in
+            // 将首次打开移到 didFinishLaunching 和本轮场景更新之后。
+            await Task.yield()
+            for _ in 0..<20 {
+                guard !Task.isCancelled, let self else { return }
+                self.requestMainWindow()
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                if self.mainWindow?.isVisible == true && NSApp.isHidden == false { return }
+            }
+        }
+    }
 
     init() {}
 
@@ -49,18 +68,38 @@ final class AppActionCoordinator: ObservableObject {
                 guard let self else { return }
                 if let mainWindow = self.mainWindow,
                    ObjectIdentifier(mainWindow) != closingWindowID { return }
+                self.startupPresentationTask?.cancel()
+                self.awaitingWindowPresentation = false
                 self.mainWindow = nil
                 NSApp.setActivationPolicy(.accessory)
             }
         }
+        if awaitingWindowPresentation {
+            // SwiftUI 将 NSView 挂到窗口时，窗口可能尚未完成配置；下一轮再显示。
+            DispatchQueue.main.async { [weak self, weak window] in
+                guard let self, let window, self.mainWindow === window,
+                      self.awaitingWindowPresentation else { return }
+                self.awaitingWindowPresentation = false
+                self.bringMainWindowForward(window)
+            }
+        }
+    }
+
+    private func bringMainWindowForward(_ window: NSWindow) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.unhide(nil)
+        window.deminiaturize(nil)
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     func showMainWindow(openWindow: () -> Void) {
         NSApp.setActivationPolicy(.regular)
         if let mainWindow {
-            mainWindow.deminiaturize(nil)
-            mainWindow.makeKeyAndOrderFront(nil)
+            awaitingWindowPresentation = false
+            bringMainWindowForward(mainWindow)
         } else {
+            awaitingWindowPresentation = true
             openWindow()
         }
         NSApp.activate(ignoringOtherApps: true)
@@ -128,6 +167,9 @@ final class AppActionCoordinator: ObservableObject {
     }
 
     func requestMainWindow() {
+        // 即使菜单命令尚未建立，也先激活应用以促成场景和命令初始化。
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
         hasPendingMainWindow = true
         mainWindowRequest += 1
         if let windowOpener, consumeMainWindowRequest() { showMainWindow(openWindow: windowOpener) }
